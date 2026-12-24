@@ -130,6 +130,8 @@ footer{display:flex;gap:14px;justify-content:center;flex-wrap:wrap;font-size:13p
 <script type="module">
 /* ===== Firebase settings (filled in after setup) ===== */
 const FIREBASE = { apiKey: "AIzaSyCO75hguhuxgmGr_F5_m5R2Vs1A8G1ultk", authDomain: "pahokee-penalty-shootout.firebaseapp.com", databaseURL: "https://pahokee-penalty-shootout-default-rtdb.firebaseio.com", projectId: "pahokee-penalty-shootout", appId: "1:578073864794:web:da339942e586a47c118663" };
+/* Google's key only accepts calls that say which page they come from. The sign-in code leaves the page out, so it is added back for those two services only. */
+{ const f0 = window.fetch.bind(window); window.fetch = (u, o) => /^https:\/\/(identitytoolkit|securetoken)\.googleapis\.com\//.test(String((u && u.url) || u)) ? f0(u, { ...o, referrerPolicy: 'no-referrer-when-downgrade' }) : f0(u, o); }
 const SDK = 'https://www.gstatic.com/firebasejs/10.12.2/';
 const PATH = 't/main';
 
