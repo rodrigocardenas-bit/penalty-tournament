@@ -113,6 +113,8 @@ input.bign{height:56px;text-align:center;font:800 34px var(--fn);padding:0}
 .win{font-weight:800}.lose{opacity:.6}
 .warnline{background:var(--warn);color:var(--warn-fg);border-radius:10px;padding:8px 12px;font-weight:700;font-size:14px}
 .lnk{padding:0;text-align:left;font-weight:700;min-height:28px;width:100%}.seg.two{grid-auto-flow:row;grid-template-columns:1fr 1fr}
+@media(max-width:380px){.tabs button{font-size:13px;padding:0 4px}}
+.bigwarn{background:var(--acc);color:var(--acc-ink);border-radius:14px;padding:18px 14px;text-align:center;font:800 30px/1.1 var(--fn)}
 .trow.on{outline:3px solid var(--fg)}.tapname{display:block;width:100%;padding:0;text-align:left}
 .seg button:disabled{opacity:.3}
 footer{display:flex;gap:14px;justify-content:center;flex-wrap:wrap;font-size:13px;color:var(--mute);padding-top:8px}
@@ -182,12 +184,13 @@ const lang = () => ME.lang || st().lang || 'en';
 const t = (k, v) => { let s = (lang() === 'es' && ES[k]) || k; if (v) for (const x in v) s = s.replace('{' + x + '}', v[x]); return s; };
 
 /* ===== Match logic ===== */
+/* Who goes through: the winner, unless the organizer picked someone (m.adv) */
+const through = m => m.adv || (r => r.done ? r.winner : null)(result(m));
 function side(m, s) {
   if (m[s]) return m[s];
   const src = m['src' + s.toUpperCase()]; if (!src || !S.matches[src]) return null;
-  const sm = S.matches[src], r = result(sm); if (!r.done || !r.winner) return null;
-  const w = side(sm, r.winner), l = side(sm, r.winner === 'a' ? 'b' : 'a');
-  return m['take' + s.toUpperCase()] === 'l' ? l : w;
+  const sm = S.matches[src], w = through(sm); if (!w) return null;
+  return side(sm, m['take' + s.toUpperCase()] === 'l' ? (w === 'a' ? 'b' : 'a') : w);
 }
 function srcLabel(m, s) { const src = m['src' + s.toUpperCase()]; const sm = S.matches[src]; if (!sm) return '—'; return t(m['take' + s.toUpperCase()] === 'l' ? 'Loser of #{n}' : 'Winner of #{n}', { n: sm.n }).replace(sm.label ? '#' + sm.n : '\0', sm.label || ''); }
 const sideName = (m, s) => side(m, s) ? tname(side(m, s)) : srcLabel(m, s);
@@ -289,9 +292,10 @@ function groupTables() {
 /* Best places in each group first; leftover spots go to the best of the next place, compared per match */
 function qualifiers() {
   const N = +st().playoffTeams, gs = groupTables(), per = (x, k) => x.P ? x[k] / x.P : 0;
+  const can = r => !S.teams[r.id].noAdv;
   if (st().fmt === 'ko') return standings();
-  if (gs.filter(x => x.g).length < 2) return standings().slice(0, N);
-  return gs.flatMap(x => x.rows.map((r, i) => ({ ...r, pos: x.g ? i : 99 + i })))
+  if (gs.filter(x => x.g).length < 2) return standings().filter(can).slice(0, N);
+  return gs.flatMap(x => x.rows.filter(can).map((r, i) => ({ ...r, pos: x.g ? i : 99 + i })))
     .sort((p, q) => p.pos - q.pos || per(q, 'Pts') - per(p, 'Pts') || (per(q, 'GF') - per(q, 'GA')) - (per(p, 'GF') - per(p, 'GA')) || per(q, 'GF') - per(p, 'GF') || p.name.localeCompare(q.name)).slice(0, N);
 }
 function tablesHTML(withMatches) {
@@ -564,7 +568,14 @@ function startView(m) {
   ${ok ? `<div class="card"><div class="g2">${col('a')}${col('b')}</div></div>
   <h2>${t('Who kicks first?')}</h2><div class="mute small">${t('Coin flip winner picks: kick first or defend first.')}</div>
   <div class="g3">${fb2('a')}${fb2('b')}<button class="btn" data-act="coin">${t('Coin flip')}</button></div>
+  <div class="center"><b>1st:</b> ${esc(sideName(m, m.first || 'a'))} · <b>2nd:</b> ${esc(sideName(m, (m.first || 'a') === 'a' ? 'b' : 'a'))}</div>
   <button class="btn pri big" data-act="startMatch">${t('Start match').toUpperCase()}</button><button class="btn" data-act="scoreSheet" data-id="${m.id}">Just type the score</button>${can('admin') ? `<button class="btn" data-act="matchSheet" data-id="${m.id}">✎ Edit match</button>` : ''}` : `<div class="card mute">Waiting for earlier playoff results.</div>`}`;
+}
+/* A repeat kicker, unless the whole team has kicked the same number of times */
+function repeats(m, r) {
+  const s = r.next, n = timesKicked(m, s, nextName(m, s)), pl = team(side(m, s))?.players || []; if (!n) return false;
+  const mn = Math.min(...pl.map(p => timesKicked(m, s, p))), me = (s === 'a' ? r.A : r.B).length, max = +st().maxPlayers;
+  return n > mn || (pl.length < max && me < max);
 }
 function warnings(m, r) {
   const w = [], K = r.K, s = r.next; if (!s) return w;
@@ -575,7 +586,7 @@ function warnings(m, r) {
   return w;
 }
 function scoreView(m) {
-  const r = result(m), K = r.K;
+  const r = result(m), K = r.K, fresh = !(m.kicks || []).length && !r.man && !r.needCoin;
   const row = s => { const id = side(m, s), c = team(id)?.color || '#555', left = Math.max(0, K - (s === 'a' ? r.A : r.B).length);
     return `<div class="trow ${r.next === s ? 'on' : ''}" style="--c:${c}"><div style="min-width:0"><button class="tname tapname" data-act="turn" data-s="${s}" aria-label="${esc(tname(id))} kicks next">${esc(tname(id))}</button>${dotsHTML(m, s, false, true)}</div><button class="center" data-act="turn" data-s="${s}" tabindex="-1"><div class="score">${s === 'a' ? r.ga : r.gb}</div><div class="mute small" style="font-weight:700">${r.man ? '' : r.sd ? 'SD' : left + ' left'}</div></button></div>`; };
   let status, diff = r.ga - r.gb, kl = Math.max(0, K - r.A.length) + Math.max(0, K - r.B.length);
@@ -588,9 +599,9 @@ function scoreView(m) {
     next = `${warnings(m, r).map(x => `<div class="warnline">⚠ ${esc(x)}</div>`).join('')}<button class="next" style="--c:${c};--ci:${ink(c)}" data-act="pickKicker" data-s="${s}"><small style="letter-spacing:.08em;font-weight:700">${t('NEXT KICK')}${nm ? ' · ' + esc(tname(side(m, s)).toUpperCase()) : ''}</small><b>${esc((nm || tname(side(m, s))).toUpperCase())}</b><small>${t('kick {a} of {b}', { a: cnt, b: cnt > K ? cnt : K })}${r.sd ? ' · ' + t('Sudden death') : ''} · ${nm ? 'tap to change' : 'tap to add a name'}</small></button>
     <div class="gm"><button class="g" data-act="kick" data-r="g">${t('GOAL')}</button><button class="m" data-act="kick" data-r="m">${t('MISS')}</button></div>`; }
   return `${offlineBar()}<div class="top"><button class="back" data-act="refHome" aria-label="Back">‹</button><div class="grow"><h3>${m.stage === 'p' ? esc(m.label) : t('Match') + ' ' + m.n}</h3><div class="mute small">${+st().goals > 1 ? t('GOAL') + ' ' + m.goal + ' · ' : ''}${LOCAL ? 'Saved on this phone' : FB.on && FB.online ? '● Live view on' : '● Offline'}</div></div>${can('admin') ? `<button class="btn sm" data-act="matchSheet" data-id="${m.id}">✎ Edit</button>` : ''}</div>
-  ${row('a')}${row('b')}<div class="status">${status}</div><div style="flex:1"></div>${next}
-  <div class="g3"><button class="btn" data-act="undo" ${(m.kicks || []).length ? '' : 'disabled'}>${t('Undo')}</button><button class="btn" data-act="orderSheet">Order</button><button class="btn" data-act="endMatch">End match</button></div>
-  <div class="mute small center">Tap a circle to fix a kick. Tap a team to make it kick next.</div>`;
+  ${row('a')}${row('b')}${fresh ? `<h2>${t('Who kicks first?')}</h2><div class="g3">${['a', 'b'].map(s => { const c = team(side(m, s))?.color || '#555', on = (m.first || 'a') === s; return `<button class="btn" style="padding:6px 4px;background:${c};color:${ink(c)};${on ? 'box-shadow:inset 0 0 0 4px var(--fg)' : 'opacity:.8'}" data-act="first" data-s="${s}"><span><small style="display:block;font-weight:800">${on ? '1st' : '2nd'}</small>${esc(sideName(m, s))}</span></button>`; }).join('')}<button class="btn" data-act="coin">${t('Coin flip')}</button></div>` : `<div class="status">${status}</div>`}<div style="flex:1"></div>${next}
+  ${fresh ? `<div class="g2"><button class="btn" data-act="scoreSheet" data-id="${m.id}">Type the score</button><button class="btn" data-act="orderSheet">Kick order</button></div>` : ''}<div class="g3" ${fresh ? 'style="display:none"' : ''}><button class="btn" data-act="undo" ${(m.kicks || []).length ? '' : 'disabled'}>${t('Undo')}</button><button class="btn" data-act="orderSheet">Order</button><button class="btn" data-act="endMatch">End match</button></div>
+  ${fresh ? '' : '<div class="mute small center">Tap a circle to fix a kick. Tap a team to make it kick next.</div>'}`;
 }
 const ord = n => n + (n % 100 > 10 && n % 100 < 14 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
 function posLine(m) {
@@ -598,15 +609,24 @@ function posLine(m) {
   const line = id => { for (const x of groupTables()) { const i = x.rows.findIndex(r => r.id === id); if (i >= 0) return `<div class="row"><b class="grow">${esc(x.rows[i].name)}</b><span>${ord(i + 1)}${x.g ? ' in Group ' + x.g : ''} · ${x.rows[i].Pts} pts</span></div>`; } return ''; };
   return `<div class="card">${line(m.a)}${line(m.b)}${can('admin') ? '<button class="btn sm" data-act="seeTable">See table</button>' : ''}</div>`;
 }
+/* Nothing left to play here: offer the next thing */
+function nextStep() {
+  const ms = Object.values(S.matches), gm = ms.filter(m => m.stage !== 'p' && !m.fr), po = ms.some(m => m.stage === 'p');
+  if (po || st().fmt === 'ko' || !active().length) return '';
+  if (st().fmt === 'free') return '<button class="btn pri big" data-act="quickSheet">NEXT QUICK MATCH</button>';
+  return +st().playoffTeams && gm.length && gm.every(m => m.status === 'final') ? '<button class="btn acc big" data-act="makePlayoffs">MAKE THE FINALS</button>' : '';
+}
+const nextBtn = () => { const n = matches().find(m => m.status !== 'live' && m.status !== 'final' && side(m, 'a') && side(m, 'b')); return n && !matches().some(m => m.status === 'live') ? `<button class="btn pri big" data-act="openMatch" data-id="${n.id}" style="font-size:22px">NEXT: ${esc(sideName(n, 'a'))} vs ${esc(sideName(n, 'b'))}</button>` : ''; };
 function finalView(m) {
   const r = result(m), w = r.winner, nx = onGoal(+m.goal).find(x => x.status !== 'final' && x.status !== 'live' && side(x, 'a') && side(x, 'b'));
   return `<div class="top"><button class="back" data-act="refHome" aria-label="Back">‹</button><div class="grow"><h3>${t('GOAL')} ${m.goal} · ${t('FINAL')}</h3><div class="mute small">${t('Match')} ${m.n}</div></div></div>
   <div style="display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:10px;align-items:center">${['a', 'b'].map((s, i) => { const c = team(side(m, s))?.color || '#555'; return (i ? `<span class="score">${r.ga}–${r.gb}</span>` : '') + `<button class="tbar center" ${can('admin') ? `data-act="teamSheet" data-id="${side(m, s)}"` : ''} style="--c:${c};--ci:${ink(c)};white-space:normal">${esc(tname(side(m, s)))}</button>`; }).join('')}</div>
   <div class="card center" style="background:${w ? 'var(--goal)' : 'var(--acc)'};color:#111"><h3 style="font-size:34px">${w ? esc(tname(side(m, w)).toUpperCase()) + ' ' + t('wins').toUpperCase() : t('Tie').toUpperCase()}</h3><b>${r.ff ? 'Forfeit' : r.tb ? 'Decided by tie rule' : m.stage === 'p' || m.fr ? '' : w ? `+${st().win} points` : `${st().tie} point each`}</b></div>
-  ${posLine(m)}
+  ${m.adv ? `<div class="warnline">You chose ${esc(sideName(m, m.adv))} to go through.</div>` : ''}${posLine(m)}
   ${r.man || r.ff ? '' : `<div class="card"><div class="row sb"><h2>Kick sheet</h2><span class="mute small">tap a circle to fix</span></div>${['a', 'b'].map(s => `<div><b>${esc(tname(side(m, s)))}</b>${dotsHTML(m, s, false, true)}</div>`).join('')}</div>`}
   <div style="flex:1"></div>
   ${nx ? `<button class="btn pri big" data-act="openMatch" data-id="${nx.id}" style="font-size:22px">NEXT: ${esc(sideName(nx, 'a'))} vs ${esc(sideName(nx, 'b'))}</button>` : ''}
+  ${!nx && can('admin') ? nextStep() : ''}
   <button class="btn" data-act="refHome">All matches</button>
   ${r.man || r.ff ? `<button class="btn" data-act="scoreSheet" data-id="${m.id}">Change score</button>` : `<button class="btn" data-act="undo">${t('Undo')} last kick</button>`}
   <div class="g2">${r.man || r.ff ? '' : `<button class="btn" data-act="keepKicking">Keep kicking</button>`}${can('admin') ? `<button class="btn" data-act="matchSheet" data-id="${m.id}">✎ Edit match</button>` : ''}</div>`;
@@ -615,7 +635,7 @@ function finalView(m) {
 /* --- ADMIN --- */
 function adminView() {
   const m = ME.cur && S.matches[ME.cur];
-  if (m && ME.stay) return m.status === 'live' ? scoreView(m) : m.status === 'final' ? finalView(m) : startView(m);
+  if (m && ME.stay) return m.status === 'final' ? finalView(m) : m.status === 'live' || (LOCAL && side(m, 'a') && side(m, 'b')) ? scoreView(m) : startView(m);
   const ko = st().fmt === 'ko', empty = !active().length && !Object.values(S.matches).some(m => !m.fr);
   const tabs = [['play', empty ? 'Start' : 'Matches'], ...(ko ? [] : [['groups', st().fmt === 'groups' ? 'Groups' : 'Table']]), ['teams', 'Teams'], ['playoffs', ko ? 'Bracket' : 'Finals'], ...(LOCAL ? [] : [['checkin', 'Check-in']]), ['settings', 'Settings']];
   const body = { play: empty ? setupView : playTab, groups: groupsTab, teams: teamsTab, checkin: checkinTab, playoffs: playoffsTab, settings: settingsTab }[view.tab] || playTab;
@@ -625,17 +645,17 @@ function adminView() {
 
 /* --- One-screen setup --- */
 let wz = null;
-const wzInit = () => ({ name: st().name, by: 'teams', n: 8, ppl: 20, names: '', more: false, A: 0, maxPlayers: +st().maxPlayers || 5, kicks: +st().kicks, goals: +st().goals, fmt: 'groups', groupsN: 0, each: 0, playoffTie: st().playoffTie, early: st().early, tb1: tbList()[0] === 'h2h' ? 'h2h' : 'gd', win: +st().win, tie: +st().tie, third: +st().third, draw: 1 });
+const wzInit = () => ({ name: st().name, by: 'teams', n: 8, ppl: 20, names: '', more: false, A: null, maxPlayers: +st().maxPlayers || 5, kicks: +st().kicks, goals: +st().goals, fmt: 'groups', groupsN: 0, each: 0, playoffTie: st().playoffTie, early: st().early, tb1: tbList()[0] === 'h2h' ? 'h2h' : 'gd', win: +st().win, tie: +st().tie, third: +st().third, draw: 1 });
 const wzLines = () => wz.names.split(wz.by === 'people' ? /[\n,]+/ : /\n+/).map(x => x.trim()).filter(Boolean);
 function wzPlan() {
   const L = wzLines(), cl = (v, a, b) => Math.max(a, Math.min(b, Math.round(+v) || a));
   const ppl = wz.by === 'people' ? (L.length || cl(wz.ppl, 2, 400)) : 0;
   const n = wz.by === 'people' ? Math.min(64, Math.max(2, Math.round(ppl / wz.maxPlayers))) : cl(Math.max(+wz.n || 0, L.length), 2, 64);
   const o = { ...wz }; let auto = 2; while (auto * 2 <= n / 2 && auto < 8) auto *= 2;
-  o.playoffTeams = wz.A && wz.A <= n ? wz.A : auto;
+  o.playoffTeams = wz.A != null && wz.A <= n ? wz.A : auto;
   const G = groupCount(n, o), sizes = groupSizes(n, G);
   const per = sizes.map(z => eachFor(z, o)), gm = o.fmt === 'ko' || o.fmt === 'free' ? 0 : sizes.reduce((a, z, i) => a + z * per[i] / 2, 0);
-  const inPO = o.fmt === 'ko' ? n : o.playoffTeams, po = inPO - 1 + (o.third && inPO >= 4 ? 1 : 0);
+  const inPO = o.fmt === 'ko' ? n : o.playoffTeams, po = inPO ? inPO - 1 + (o.third && inPO >= 4 ? 1 : 0) : 0;
   return { L, ppl, n, o, G, sizes, per, gm, po };
 }
 const span = a => { const x = Math.min(...a), y = Math.max(...a); return x === y ? x : x + '–' + y; };
@@ -644,7 +664,7 @@ function wzDyn() {
   const seg = (k, cur, opts, cl) => `<div class="seg ${cl || ''}">${opts.map(([v, l, off]) => `<button class="${String(cur) === String(v) ? 'on' : ''}" ${off ? 'disabled' : ''} data-act="wzSet" data-k="${k}" data-v="${v}">${l}</button>`).join('')}</div>`;
   const stp = (k, label, hint, val, min, max) => `<div class="stepper"><span><b>${label}</b><br><span class="mute small">${hint}</span></span><button data-act="wzSet" data-k="${k}" data-v="${Math.max(min, val - 1)}" aria-label="Less">−</button><span class="v">${val}</span><button data-act="wzSet" data-k="${k}" data-v="${Math.min(max, val + 1)}" aria-label="More">+</button></div>`;
   return `<h2>How to play</h2>${seg('fmt', o.fmt, [['groups', 'Groups'], ['table', 'One table'], ['free', 'Free play'], ['ko', 'Knockout']], 'two')}
-  ${o.fmt === 'ko' ? '' : `<h2>Teams that advance</h2>${seg('A', o.playoffTeams, [2, 4, 8, 16].map(v => [v, v, v > n]))}`}
+  ${o.fmt === 'ko' ? '' : `<h2>Teams that advance</h2>${seg('A', o.playoffTeams, [[0, 'None'], ...[2, 4, 8, 16].map(v => [v, v, v > n])])}`}
   ${stp('kicks', 'Kicks', 'per team, each match', +o.kicks, 1, 20)}
   ${stp('maxPlayers', 'Players', 'per team', +o.maxPlayers, 1, 15)}
   <button class="btn sm" data-act="wzMore">${wz.more ? 'Fewer options ▴' : 'More options ▾'}</button>
@@ -656,7 +676,7 @@ function wzDyn() {
   <span class="mute small">Stop a match once it is decided</span>${seg('early', o.early, [['ko', 'Finals only'], ['all', 'Always'], ['no', 'Never']])}
   <span class="mute small">3rd place match</span>${seg('third', o.third, [[1, 'Yes'], [0, 'No']])}
   <span class="mute small">Draw</span>${seg('draw', o.draw, [[1, 'Random'], [0, 'In my order']])}</div>` : ''}
-  <div class="banner info"><b>${n} teams${p.ppl ? ` · ${p.ppl} players (${span(groupSizes(p.ppl, n))} each)` : ''}</b><br>${o.fmt === 'ko' ? 'Lose and you are out.' : o.fmt === 'free' ? `Play any match you want · table counts · top ${o.playoffTeams} advance` : `${G > 1 ? `${G} groups of ${span(p.sizes)}` : 'One table'} · ${span(p.per)} matches each · top ${o.playoffTeams} advance`}${o.fmt === 'free' ? '' : `<br>${tot} matches in total (${o.fmt === 'ko' ? '' : p.gm + ' + '}${p.po} ${o.fmt === 'ko' ? 'knockout' : 'finals'})`}</div>`;
+  <div class="banner info"><b>${n} teams${p.ppl ? ` · ${p.ppl} players (${span(groupSizes(p.ppl, n))} each)` : ''}</b><br>${o.fmt === 'ko' ? 'Lose and you are out.' : o.fmt === 'free' ? `Play any match you want · table counts · ${o.playoffTeams ? `top ${o.playoffTeams} advance` : 'best team in the table wins'}` : `${G > 1 ? `${G} groups of ${span(p.sizes)}` : 'One table'} · ${span(p.per)} matches each · ${o.playoffTeams ? `top ${o.playoffTeams} advance` : 'best team in the table wins'}`}${o.fmt === 'free' ? '' : `<br>${tot} matches in total ${p.po ? `(${o.fmt === 'ko' ? '' : p.gm + ' + '}${p.po} ${o.fmt === 'ko' ? 'knockout' : 'finals'})` : ''}`}</div>`;
 }
 function setupView() {
   wz = wz || wzInit(); const pp = wz.by === 'people', k = pp ? 'ppl' : 'n';
@@ -675,16 +695,17 @@ const pastHTML = () => { const p = past(); return p.length ? `<h2>Past tournamen
 
 /* --- Matches --- */
 function matchRow(m) {
-  const r = result(m), live = m.status === 'live', fin = m.status === 'final', cls = s => fin && r.winner ? (r.winner === s ? 'win' : 'lose') : '';
+  const r = result(m), live = m.status === 'live', fin = m.status === 'final', w = m.adv || r.winner, cls = s => fin && w ? (w === s ? 'win' : 'lose') : '';
   return `<div class="mrow"><button class="li" data-act="openMatch" data-id="${m.id}"><span class="grow"><span class="${cls('a')}">${esc(sideName(m, 'a'))}</span> <span class="mute">vs</span> <span class="${cls('b')}">${esc(sideName(m, 'b'))}</span><br><span class="mute small">${m.stage === 'p' ? esc(m.label) : m.fr ? 'Friendly' : team(m.a)?.g && team(m.a).g === team(m.b)?.g ? 'Group ' + team(m.a).g : 'Match ' + m.n}${+st().goals > 1 ? ' · Goal ' + m.goal : ''}${m.time ? ' · ' + fmtHM(m.time) : ''}</span></span><span class="tag ${m.status || 'wait'}" style="font-size:14px">${fin ? (r.ff ? 'FF ' : '') + r.ga + '–' + r.gb + (r.winner ? '' : ' tie') : live ? 'LIVE ' + r.ga + '–' + r.gb : 'PLAY'}</span></button><button class="more" data-act="matchSheet" data-id="${m.id}" aria-label="Edit match">⋯</button></div>`;
 }
 function playTab() {
   const ms = matches(), live = ms.filter(m => m.status === 'live'), fin = ms.filter(m => m.status === 'final'), wait = ms.filter(m => !live.includes(m) && !fin.includes(m));
   const gm = ms.filter(m => m.stage !== 'p' && !m.fr), po = ms.some(m => m.stage === 'p'), n = active().length;
   const final = ms.find(m => m.stage === 'p' && m.label === 'Final'), fr = final && result(final), next = wait.find(m => side(m, 'a') && side(m, 'b'));
-  return `${fr && fr.done ? `<div class="card center" style="background:var(--acc);color:var(--acc-ink)"><b>CHAMPION</b><h3 style="font-size:36px">🏆 ${esc(sideName(final, fr.winner))}</h3></div>` : ''}
+  return `${final && through(final) ? `<div class="card center" style="background:var(--acc);color:var(--acc-ink)"><b>CHAMPION</b><h3 style="font-size:36px">🏆 ${esc(sideName(final, through(final)))}</h3></div>` : ''}
   ${!gm.length && !po && n >= 2 && st().fmt !== 'free' ? `<button class="btn pri big" data-act="makeMatches">${st().fmt === 'ko' ? 'MAKE BRACKET' : st().fmt === 'groups' ? 'MAKE GROUPS' : 'MAKE MATCHES'} · ${n} TEAMS</button>` : ''}
-  ${gm.length && !po && !wait.length && !live.length && st().fmt !== 'free' ? `<button class="btn acc big" data-act="makePlayoffs">MAKE THE FINALS</button>` : ''}
+  ${gm.length && !po && !+st().playoffTeams && !wait.length && !live.length ? groupTables().filter(x => x.rows[0]?.P).map(x => `<div class="card center" style="background:var(--acc);color:var(--acc-ink)"><b>${st().fmt === 'free' ? 'LEADING' : 'CHAMPION'}${x.g ? ' · GROUP ' + x.g : ''}</b><h3 style="font-size:36px">🏆 ${esc(x.rows[0].name)}</h3>${x.rows[1]?.tied ? '<b>Tied on everything: see Groups</b>' : ''}</div>`).join('') : ''}
+  ${gm.length && !po && +st().playoffTeams && !wait.length && !live.length && st().fmt !== 'free' ? `<button class="btn acc big" data-act="makePlayoffs">MAKE THE FINALS</button>` : ''}
   ${!live.length && next ? `<button class="btn pri big" data-act="openMatch" data-id="${next.id}" style="font-size:22px">NEXT: ${esc(sideName(next, 'a'))} vs ${esc(sideName(next, 'b'))}</button>` : ''}
   <div class="g3"><button class="btn" style="padding:8px 4px" data-act="quickSheet">▶ Quick match</button><button class="btn" style="padding:8px 4px" data-act="roundSheet" ${n < 2 ? 'disabled' : ''}>🎲 Random</button><button class="btn" style="padding:8px 4px" data-act="matchSheet" data-id="">+ Add match</button></div>
   ${live.length ? `<h2>Now</h2>${live.map(matchRow).join('')}` : ''}
@@ -695,7 +716,7 @@ function playTab() {
 function groupsTab() {
   if (!active().length) return '<div class="card mute">No teams yet.</div>';
   const can = !played();
-  return `<div class="small" style="color:#86efac;font-weight:700">Green = advancing now (${Math.min(+st().playoffTeams, active().length)} teams)</div>${tablesHTML(true)}
+  return `<div class="small" style="color:#86efac;font-weight:700">${+st().playoffTeams ? `Green = advancing now (${qualifiers().length} teams)` : 'No finals: 1st place wins'}</div>${tablesHTML(true)}
   <div class="mute small">Same points? ${tbList().map(k => TB[k][0]).join(' → ')}. <button data-act="tab" data-k="settings" style="padding:0;text-decoration:underline">Change</button></div>
   <button class="btn sm" data-act="shareText">Share results</button>
   ${can && st().fmt !== 'free' ? `<button class="btn sm" data-act="makeMatches">${st().fmt === 'groups' ? 'Mix groups again' : 'Make matches again'}</button>` : ''}`;
@@ -717,12 +738,12 @@ function checkinTab() {
 function playoffsTab() {
   const po = Object.values(S.matches).some(m => m.stage === 'p'), q = qualifiers(), ko = st().fmt === 'ko', gm = Object.values(S.matches).filter(m => m.stage !== 'p' && !m.fr), open = gm.filter(m => m.status !== 'final').length;
   const pm = Object.values(S.matches).filter(m => m.stage === 'p'), stale = po && !ko && pm.every(m => m.status !== 'live' && m.status !== 'final') && q.some((x, i) => S.teams[x.id].seed !== i + 1);
-  if (po) return `${stale ? '<div class="warnline row"><span class="grow">The table changed after these were made.</span><button class="btn sm" data-act="redoFinals">Update finals</button></div>' : ''}${matches().filter(m => m.stage === 'p').sort((a, b) => a.round - b.round || a.n - b.n).map((m, i, a) => (i && a[i - 1].round === m.round ? '' : `<h2>${esc(m.label === '3rd place' ? 'Final' : m.label.replace(/ \d+$/, ''))}</h2>`) + matchRow(m)).join('')}<button class="btn dan sm" data-act="askDelPlayoffs">Delete ${ko ? 'bracket' : 'finals'}</button>`;
+  if (po) return `${stale ? '<div class="warnline row"><span class="grow">The table changed after these were made.</span><button class="btn sm" data-act="redoFinals">Update finals</button></div>' : ''}${nextBtn()}${matches().filter(m => m.stage === 'p').sort((a, b) => a.round - b.round || a.n - b.n).map((m, i, a) => (i && a[i - 1].round === m.round ? '' : `<h2>${esc(m.label === '3rd place' ? 'Final' : m.label.replace(/ \d+$/, ''))}</h2>`) + matchRow(m)).join('')}<button class="btn dan sm" data-act="askDelPlayoffs">Delete ${ko ? 'bracket' : 'finals'}</button>`;
   if (ko) return `<button class="btn pri big" data-act="makeMatches" ${active().length < 2 ? 'disabled' : ''}>MAKE BRACKET</button>`;
-  return `<h2>Teams that advance</h2>${segS('playoffTeams', [2, 4, 8, 16].map(v => [v, v]))}
-  <div class="card"><b>Advancing right now</b>${q.map((x, i) => `<div class="row"><span class="mute" style="width:22px">${i + 1}</span><span class="grow">${esc(x.name)}${x.g ? ` <span class="mute small">Group ${x.g}</span>` : ''}</span><b>${x.Pts} pts</b></div>`).join('') || '<span class="mute">No teams yet.</span>'}</div>
-  ${open ? `<div class="banner warn">${open} matches not finished yet.</div>` : ''}
-  <button class="btn pri big" data-act="makePlayoffs" ${q.length >= 2 ? '' : 'disabled'}>MAKE THE FINALS</button>`;
+  return `<h2>Teams that advance</h2>${segS('playoffTeams', [[0, 'None'], ...[2, 4, 8, 16].map(v => [v, v])])}
+  ${+st().playoffTeams ? '' : '<div class="banner info">No finals. The best team in the table wins.</div>'}${!+st().playoffTeams ? '' : `<div class="card"><b>Advancing right now</b>${q.map((x, i) => `<div class="row"><span class="mute" style="width:22px">${i + 1}</span><span class="grow">${esc(x.name)}${x.g ? ` <span class="mute small">Group ${x.g}</span>` : ''}</span><b>${x.Pts} pts</b></div>`).join('') || '<span class="mute">No teams yet.</span>'}</div>`}
+  ${open && +st().playoffTeams ? `<div class="banner warn">${open} matches not finished yet.</div>` : ''}
+  ${+st().playoffTeams ? `<button class="btn pri big" data-act="makePlayoffs" ${q.length >= 2 ? '' : 'disabled'}>MAKE THE FINALS</button>` : ''}`;
 }
 const segS = (k, opts) => `<div class="seg">${opts.map(([v, l]) => `<button class="${String(st()[k]) === String(v) ? 'on' : ''}" data-act="setv" data-k="${k}" data-v="${v}">${l}</button>`).join('')}</div>`;
 function numField(k, label, hint, min, max) { return `<div class="stepper"><span><b>${label}</b><br><span class="mute small">${hint}</span></span><button data-act="step" data-k="${k}" data-d="-1" data-min="${min}" data-max="${max}" aria-label="Less">−</button><span class="v">${st()[k]}</span><button data-act="step" data-k="${k}" data-d="1" data-min="${min}" data-max="${max}" aria-label="More">+</button></div>`; }
@@ -735,7 +756,7 @@ function settingsTab() {
   <div class="card"><h2>How to play</h2>${sel('fmt', [['groups', 'Groups'], ['table', 'One table'], ['free', 'Free play'], ['ko', 'Knockout']]).replace('seg', 'seg two')}${s.fmt === 'groups' ? numField('groupsN', 'Groups', '0 = automatic', 0, 16) : ''}${s.fmt === 'ko' || s.fmt === 'free' ? '' : numField('each', 'Matches per team', '0 = automatic', 0, 15)}${s.fmt === 'free' ? '' : `<button class="btn" data-act="askRemake" ${tot < 2 ? 'disabled' : ''}>Make matches with these rules</button>`}</div>
   <div class="card"><h2>Points</h2>${numField('win', 'Win', 'points', 0, 5)}${numField('tie', 'Tie', 'points', 0, 5)}${numField('loss', 'Loss', 'points', 0, 5)}</div>
   <div class="card"><h2>Same points? Check in this order</h2>${tbList().map((k, i) => `<div class="row"><b style="width:20px">${i + 1}</b><span class="grow"><b>${TB[k][0]}</b><br><span class="mute small">${TB[k][1]}</span></span><button class="btn sm" data-act="tbUp" data-i="${i}" ${i ? '' : 'disabled'} aria-label="Move ${TB[k][0]} up">↑</button></div>`).join('')}</div>
-  <div class="card"><h2>Playoffs</h2><span class="mute small">Teams in playoffs</span>${sel('playoffTeams', [[2, '2'], [4, '4'], [8, '8'], [16, '16']])}<span class="mute small">If tied after all kicks</span>${sel('playoffTie', [['sudden', 'Sudden death'], ['seed', 'Higher seed'], ['coin', 'Coin flip']])}<span class="mute small">3rd place match</span>${sel('third', [[1, 'Yes'], [0, 'No']])}</div>
+  <div class="card"><h2>Playoffs</h2><span class="mute small">Teams in playoffs</span>${sel('playoffTeams', [[0, 'None'], [2, '2'], [4, '4'], [8, '8'], [16, '16']])}<span class="mute small">If tied after all kicks</span>${sel('playoffTie', [['sudden', 'Sudden death'], ['seed', 'Higher seed'], ['coin', 'Coin flip']])}<span class="mute small">3rd place match</span>${sel('third', [[1, 'Yes'], [0, 'No']])}</div>
   ${LOCAL ? '' : `<div class="card"><h2>Times &amp; live view</h2>${numField('matchMin', 'Minutes per match', 'until real times are known', 3, 40)}${numField('fanRefresh', 'Fan refresh', 'seconds', 3, 60)}<label class="f">Donate link (optional)<input type="url" data-set="donate" value="${esc(s.donate)}" placeholder="https://…"></label></div>
   <div class="card"><h2>PINs</h2><div class="g2"><button class="btn" data-act="pinSheet" data-k="ref">Set ref PIN</button><button class="btn" data-act="pinSheet" data-k="admin">Change my PIN</button></div><span class="mute small">${FB.on ? 'PINs are checked by the database.' : 'Not connected: PINs only work on this phone.'}</span></div>`}
   <div class="card"><h2>Backup</h2><div class="g2"><button class="btn" data-act="exportJSON">Download backup</button><label class="btn" style="display:grid;place-items:center">Restore backup<input type="file" accept=".json,application/json" data-file="restore" hidden></label></div>
@@ -760,18 +781,18 @@ function drawTeamSheet() {
   <div class="row sb"><h2>Players (optional)</h2><span class="mute small">drag ⋮⋮ to move</span></div>
   <div class="olist" data-list="edit">${tm.players.map((p, i) => `<div class="oi" data-p="${i}"><span class="n">${i + 1}</span><input type="text" value="${esc(p)}" data-pl="${i}" aria-label="Player ${i + 1}"><button class="mute" data-act="tmDel" data-i="${i}" aria-label="Remove player" style="width:30px;font-size:20px">×</button><span class="handle" data-drag aria-label="Drag">${GRIP}</span></div>`).join('')}</div>
   <button class="btn" data-act="tmAdd">+ Add player</button>
-  ${isNew || tm.guest || st().fmt === 'ko' ? '' : `<div class="stepper"><span><b>Extra points</b><br><span class="mute small">add or take away in the table</span></span><button data-act="tmAdj" data-d="-1" aria-label="Less">−</button><span class="v">${+tm.adj || 0}</span><button data-act="tmAdj" data-d="1" aria-label="More">+</button></div>`}
+  ${isNew || tm.guest || st().fmt === 'ko' ? '' : `<div class="stepper"><span><b>Extra points</b><br><span class="mute small">add or take away in the table</span></span><button data-act="tmAdj" data-d="-1" aria-label="Less">−</button><span class="v">${+tm.adj || 0}</span><button data-act="tmAdj" data-d="1" aria-label="More">+</button></div><label class="row"><input type="checkbox" id="tmNo" ${tm.noAdv ? 'checked' : ''} style="width:22px;height:22px"> Out: can't go to the finals</label>`}
   <div class="g2"><button class="btn pri" data-act="tmSave">Save</button><button class="btn" data-act="closeSheet">Cancel</button></div>
   ${isNew ? '' : `<div class="g2"><button class="btn dan sm" data-act="tmForfeit">Forfeit its remaining matches</button><button class="btn dan sm" data-act="tmRemove">Remove team + its unplayed matches</button></div>`}`);
 }
-function readTeamInputs() { if (!edit) return; const n = $('#tmName'); if (n) edit.name = n.value.trim(); const g = $('#tmG'); if (g) edit.g = g.value; document.querySelectorAll('[data-pl]').forEach(i => edit.players[+i.dataset.pl] = i.value); }
+function readTeamInputs() { if (!edit) return; const n = $('#tmName'); if (n) edit.name = n.value.trim(); const g = $('#tmG'); if (g) edit.g = g.value; const no = $('#tmNo'); if (no) { if (no.checked) edit.noAdv = 1; else delete edit.noAdv; } document.querySelectorAll('[data-pl]').forEach(i => edit.players[+i.dataset.pl] = i.value); }
 function matchSheet(id) {
   const m = id ? S.matches[id] : null, ts = Object.values(S.teams).filter(x => !x.removed && (!x.guest || x.id === m?.a || x.id === m?.b)).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   const goals = Array.from({ length: +st().goals }, (_, i) => i + 1);
   const r = m ? result(m) : null, one = s => { const src = m['src' + s], v = m[s.toLowerCase()]; return `<label class="f">Team ${s}<select id="m${s}">${src ? `<option value="">${esc(srcLabel(m, s.toLowerCase()))} (automatic)</option>` : v ? '' : '<option value="">—</option>'}${ts.map(x => `<option value="${x.id}" ${x.id === v ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>`; };
   sheet(`<h3>${m ? 'Match ' + m.n : 'New match'}</h3>
   <div class="g2"><label class="f">Time<input type="time" id="mTime" value="${m?.time || ''}"></label><label class="f">Goal<select id="mGoal">${goals.map(g => `<option ${+m?.goal === g ? 'selected' : ''}>${g}</option>`).join('')}</select></label></div>
-  ${m ? one('A') + one('B') + `<div class="g2"><label class="f">Kicks per team<input type="number" inputmode="numeric" min="1" id="mK" value="${Kof(m)}"></label><label class="f">Kicks first<select id="mF"><option value="a">Team A</option><option value="b" ${m.first === 'b' ? 'selected' : ''}>Team B</option></select></label></div>${m.stage === 'p' ? '' : `<label class="row"><input type="checkbox" id="mCount" ${m.fr ? '' : 'checked'} style="width:22px;height:22px"> Count it in the table</label>`}` : sideFields()}
+  ${m ? one('A') + one('B') + `<div class="g2"><label class="f">Kicks per team<input type="number" inputmode="numeric" min="1" id="mK" value="${Kof(m)}"></label><label class="f">Kicks first<select id="mF"><option value="a">Team A</option><option value="b" ${m.first === 'b' ? 'selected' : ''}>Team B</option></select></label></div>${m.stage === 'p' ? `<label class="f">Who goes through<select id="mAdv"><option value="">The winner (automatic)</option>${['a', 'b'].map(s => `<option value="${s}" ${m.adv === s ? 'selected' : ''}>${esc(sideName(m, s))}</option>`).join('')}</select></label>` : `<label class="row"><input type="checkbox" id="mCount" ${m.fr ? '' : 'checked'} style="width:22px;height:22px"> Count it in the table</label>`}` : sideFields()}
   <button class="btn pri" data-act="mSave" data-id="${id || ''}">Save</button>
   ${m ? `<div class="mute small">Status: ${m.status || 'waiting'}${m.status ? ' · ' + r.ga + '–' + r.gb : ''}</div>
   <button class="btn" data-act="scoreSheet" data-id="${id}">Type the score</button>
@@ -794,8 +815,9 @@ function readSides() {
   return v.map(x => { if (x.id) return x.id; const tm = newTeam({ name: x.nm || 'Team ' + x.s, ...(x.nm && !solo ? {} : { guest: true, color: x.s === 'A' ? '#2563eb' : '#dc2626' }) }); if (x.nm && !solo) lateTeam(tm); else saveTeam(tm); return tm.id; });
 }
 function quickSheet() {
-  sheet(`<h3>Quick match</h3>${sideFields()}${active().length > 1 ? '<button class="btn" data-act="qRand">🎲 Pick two teams for me</button>' : ''}${active().length ? `<label class="row"><input type="checkbox" id="qCount" checked style="width:22px;height:22px"> Count it in the table</label>` : ''}
+  sheet(`<h3>Quick match</h3>${sideFields()}${active().length > 1 ? '<button class="btn" data-act="qRand">🎲 Other teams</button>' : ''}${active().length ? `<label class="row"><input type="checkbox" id="qCount" checked style="width:22px;height:22px"> Count it in the table</label>` : ''}
   <button class="btn pri big" data-act="quickGo">START</button><button class="btn" data-act="closeSheet">Cancel</button>`);
+  if (active().length > 1) A.qRand();
 }
 function scoreSheet(id) {
   const m = S.matches[id], r = result(m); if (!side(m, 'a') || !side(m, 'b')) return toast('Waiting for earlier results');
@@ -844,9 +866,9 @@ const nextN = () => Object.values(S.matches).reduce((a, m) => Math.max(a, m.n ||
 /* ===== Playoffs ===== */
 function seedOrder(n) { let o = [1]; while (o.length < n) { const L = o.length * 2; o = o.flatMap(s => [s, L + 1 - s]); } return o; }
 function makePlayoffs() {
-  const q = qualifiers(); if (q.length < 2) return toast('Not enough teams');
+  const q = qualifiers(); if (q.length < 2) return toast(+st().playoffTeams ? 'Not enough teams' : 'Pick how many teams advance first');
   if (Object.values(S.matches).some(m => m.stage === 'p')) return;
-  buildBracket(q.map(x => x.id)); view.tab = 'playoffs'; render(); toast('Finals ready');
+  buildBracket(q.map(x => x.id)); view.tab = 'playoffs'; ME.cur = null; ME.stay = false; saveMe(); render(); scrollTo(0, 0); toast('Finals ready');
 }
 /* Any number of teams: the top seeds get a bye when it isn't 2, 4, 8, 16 or 32 */
 function buildBracket(ids) {
@@ -925,7 +947,7 @@ function settle(m) {
 }
 /* A corrected result can send a different team to the next round */
 function checkNext(m) {
-  if (m.stage !== 'p' || !result(m).done) return;
+  if (m.stage !== 'p' || !through(m)) return;
   for (const d of Object.values(S.matches)) for (const s of ['a', 'b']) { const X = s.toUpperCase(); if (d['src' + X] !== m.id || !d[s]) continue;
     const want = side({ ...d, [s]: null }, s); if (!want || want === d[s]) continue;
     sheet(`<h3>${esc(d.label)} has the wrong team</h3><div>After this change it should be <b>${esc(tname(want))}</b>, not ${esc(tname(d[s]))}.</div><button class="btn pri" data-act="fixNext" data-id="${d.id}" data-s="${s}" data-t="${want}">Put ${esc(tname(want))} in</button><button class="btn" data-act="closeSheet">Leave it</button>`); return; }
@@ -968,7 +990,7 @@ const A = {
   lotUp(d) { const a = S.teams[d.id], b = S.teams[d.o]; a.lot = Math.max(+a.lot || 0, +b.lot || 0) + 1; saveTeam(a); render(); toast(a.name + ' is ahead'); },
   tbUp(d) { const o = tbList(), i = +d.i; [o[i - 1], o[i]] = [o[i], o[i - 1]]; st().tbo = o.join(','); saveSettings(); render(); },
   redoFinals() { for (const m of Object.values(S.matches)) if (m.stage === 'p') delPath('matches', m.id); makePlayoffs(); },
-  turn(d) { const m = S.matches[ME.cur], r = result(m); if (!r.next) return; if (r.next !== d.s) { m.turn = d.s; delete m.pick; saveMatch(m); render(); } },
+  turn(d) { const m = S.matches[ME.cur], r = result(m); if (!r.next) return; if (!(m.kicks || []).length) return A.first(d); if (r.next !== d.s) { m.turn = d.s; delete m.pick; saveMatch(m); render(); } },
   endMatch() {
     const m = S.matches[ME.cur], r = result(m); if (r.needCoin) return toast('Tap the team that goes through');
     const left = Math.max(0, r.K - r.A.length) + Math.max(0, r.K - r.B.length), un = r.A.length !== r.B.length;
@@ -994,12 +1016,15 @@ const A = {
   pickGoal(d) { ME.goal = +d.g; saveMe(); render(); },
   refHome() { ME.cur = null; ME.stay = false; saveMe(); render(); },
   openMatch(d) { ME.cur = d.id; ME.stay = true; saveMe(); render(); try { navigator.wakeLock?.request('screen').catch(() => {}); } catch (e) {} },
-  first(d) { const m = S.matches[ME.cur]; m.first = d.s; saveMatch(m); render(); },
+  first(d) { const m = S.matches[ME.cur]; m.first = d.s; delete m.turn; delete m.pick; saveMatch(m); render(); },
   coin() { const m = S.matches[ME.cur], s = Math.random() < 0.5 ? 'a' : 'b'; sheet(`<div class="coin">${esc(sideName(m, s))}</div><h3 class="center">${esc(sideName(m, s))} won the toss</h3><div class="mute center">They choose: kick first or defend first.</div><div class="g2">${['a', 'b'].map(x => `<button class="btn" data-act="firstClose" data-s="${x}">${esc(sideName(m, x))} kicks first</button>`).join('')}</div>`); },
   firstClose(d) { closeSheet(); A.first(d); },
-  startMatch() { const m = S.matches[ME.cur]; m.first = m.first || 'a'; m.a = side(m, 'a'); m.b = side(m, 'b'); m.k = Kof(m); m.orderA = order(m, 'a'); m.orderB = order(m, 'b'); m.status = 'live'; m.startedAt = Date.now(); m.kicks = m.kicks || []; saveMatch(m); render(); },
+  startMatch(d) { const m = S.matches[ME.cur]; m.first = m.first || 'a'; m.a = side(m, 'a'); m.b = side(m, 'b'); m.k = Kof(m); m.orderA = order(m, 'a'); m.orderB = order(m, 'b'); m.status = 'live'; m.startedAt = Date.now(); m.kicks = m.kicks || []; if (d?.quiet) return; saveMatch(m); render(); },
   kick(d) {
     const m = S.matches[ME.cur], r = result(m), s = r.next; if (!s) return;
+    if (!d.ok && repeats(m, r)) { const nm = nextName(m, s), n = timesKicked(m, s, nm); vib([80, 60, 80]); return sheet(`<div class="bigwarn">⚠ ${esc(nm)} already kicked${n > 1 ? ' ' + n + ' times' : ''}</div><button class="btn pri big" data-act="kick" data-r="${d.r}" data-ok="1">KEEP GOING · ${d.r === 'g' ? t('GOAL') : t('MISS')}</button><button class="btn big" data-act="pickKicker" data-s="${s}">Change player</button><button class="btn" data-act="closeSheet">Cancel</button>`); }
+    if (d.ok) closeSheet();
+    if (m.status !== 'live') A.startMatch({ quiet: 1 });
     const k = { t: s, r: d.r }, p = nextKicker(m, s); if (m.pick?.t === s && m.pick.nm) k.nm = m.pick.nm; else if (p != null) k.p = p;
     m.kicks = [...(m.kicks || []), k]; delete m.pick; delete m.turn; m.endedAt = null; settle(m);
     if (m.status === 'final') vib([60, 60, 200]); else vib(d.r === 'g' ? 30 : [20, 40, 20]); saveMatch(m); render(); if (m.status === 'final') checkNext(m);
@@ -1057,14 +1082,16 @@ const A = {
       for (const s of ['a', 'b']) { const was = side(m, s); let now = v[s]; if (!now && m.status !== 'wait') now = eff(s); if (was && eff(s) !== was) { for (const k of m.kicks || []) if (k.t === s && k.p != null) { k.nm = S.teams[was]?.players[k.p] || ''; delete k.p; } delete m['order' + s.toUpperCase()]; if (m.pick?.t === s) delete m.pick; } m[s] = now; }
       const K = Math.max(1, Math.round(+$('#mK').value) || Kof(m)); if (K !== Kof(m)) { m.k = K; delete m.open; } m.first = $('#mF').value;
       if ($('#mCount')) { if ($('#mCount').checked) { delete m.fr; for (const s of ['a', 'b']) if (team(m[s])?.guest) { delete S.teams[m[s]].guest; lateTeam(S.teams[m[s]]); } } else m.fr = true; }
+      if ($('#mAdv')) { if ($('#mAdv').value) m.adv = $('#mAdv').value; else delete m.adv; }
       if (m.status === 'live') settle(m);
       if (m.stage === 'p' && Object.values(S.matches).some(x => x.id !== m.id && x.stage === 'p' && x.round === m.round && x.label !== '3rd place' && m.label !== '3rd place' && [side(x, 'a'), side(x, 'b')].some(i => i && (i === side(m, 'a') || i === side(m, 'b'))))) toast('Note: a team is in two matches of this round');
     }
     m.time = time; m.goal = goal; saveMatch(m); closeSheet(); render(); checkNext(m);
   },
   mForfeit(d) { const m = S.matches[d.id]; m.a = side(m, 'a'); m.b = side(m, 'b'); delete m.man; m.forfeit = d.s; m.status = 'final'; m.endedAt = Date.now(); saveMatch(m); closeSheet(); render(); checkNext(m); },
-  mReset(d) { const m = S.matches[d.id]; m.kicks = []; m.status = 'wait'; for (const k of ['man', 'forfeit', 'tb', 'first', 'pick', 'ended', 'open', 'turn', 'k']) delete m[k]; m.startedAt = m.endedAt = null; if (m.stage === 'p' && (m.srcA || m.srcB)) { if (m.srcA) m.a = null; if (m.srcB) m.b = null; } saveMatch(m); closeSheet(); render(); },
-  mDelete(d) { delPath('matches', d.id); closeSheet(); render(); },
+  mReset(d) { const m = S.matches[d.id]; if (!d.ok && (m.status === 'live' || m.status === 'final')) return A.sure(d.id, 'mReset', 'Erase this score and start again?'); m.kicks = []; m.status = 'wait'; for (const k of ['man', 'forfeit', 'tb', 'first', 'pick', 'ended', 'open', 'turn', 'k', 'adv']) delete m[k]; m.startedAt = m.endedAt = null; if (m.stage === 'p' && (m.srcA || m.srcB)) { if (m.srcA) m.a = null; if (m.srcB) m.b = null; } saveMatch(m); closeSheet(); render(); },
+  mDelete(d) { const m = S.matches[d.id]; if (!d.ok && (m.status === 'live' || m.status === 'final')) return A.sure(d.id, 'mDelete', 'Delete this match and its score?'); delPath('matches', d.id); if (ME.cur === d.id) { ME.cur = null; ME.stay = false; saveMe(); } closeSheet(); render(); },
+  sure(id, act, q) { const m = S.matches[id], r = result(m); sheet(`<h3>${q}</h3><div class="bigwarn">${esc(sideName(m, 'a'))} ${r.ga}–${r.gb} ${esc(sideName(m, 'b'))}</div><button class="btn dan" data-act="${act}" data-id="${id}" data-ok="1">Yes</button><button class="btn" data-act="closeSheet">Cancel</button>`); },
   mPasteGo() { const byName = {}; for (const x of active()) byName[x.name.toLowerCase()] = x; let c = 0;
     for (const line of $('#mText').value.split(/\r?\n/)) { const cells = (line.includes('\t') ? line.split('\t') : csvSplit(line)).map(x => x.trim()).filter(Boolean); if (cells.length < 4) continue;
       const time = parseTime(cells[0]); if (!time) continue; const ids = cells.slice(2, 4).map(nm => { let tm = byName[nm.toLowerCase()]; if (!tm) { tm = newTeam({ name: nm }); lateTeam(tm); byName[nm.toLowerCase()] = tm; } return tm.id; });
@@ -1078,7 +1105,7 @@ const A = {
   async pinSave(d) { const p = $('#newPin').value.trim(); if (!/^\d{4,6}$/.test(p)) return toast('Use 4–6 digits'); const ok = d.k === 'ref' ? await setRefPin(p) : await setAdminPin(p); closeSheet(); toast(ok ? 'PIN saved' : 'Could not save PIN'); },
   exportJSON() { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify({ settings: S.settings, teams: S.teams, matches: S.matches }, null, 1)], { type: 'application/json' })); a.download = 'penalty-tournament-backup.json'; a.click(); },
   clearResults() { sheet(`<h3>Clear all results?</h3><div class="mute">Every match goes back to waiting. Teams and the schedule stay.</div><button class="btn dan" data-act="clearGo">Yes, clear results</button><button class="btn" data-act="closeSheet">Cancel</button>`); },
-  clearGo() { for (const m of Object.values(S.matches)) { m.kicks = []; m.status = 'wait'; for (const k of ['man', 'forfeit', 'tb', 'first', 'pick', 'ended', 'open', 'turn', 'k']) delete m[k]; if (m.srcA) m.a = null; if (m.srcB) m.b = null; m.startedAt = m.endedAt = null; saveMatch(m); } closeSheet(); render(); }
+  clearGo() { for (const m of Object.values(S.matches)) { m.kicks = []; m.status = 'wait'; for (const k of ['man', 'forfeit', 'tb', 'first', 'pick', 'ended', 'open', 'turn', 'k', 'adv']) delete m[k]; if (m.srcA) m.a = null; if (m.srcB) m.b = null; m.startedAt = m.endedAt = null; saveMatch(m); } closeSheet(); render(); }
 };
 document.addEventListener('click', e => { const el = e.target.closest('[data-act]'); if (!el || el.disabled) return; const f = A[el.dataset.act]; if (f) f(el.dataset, el, e); });
 document.addEventListener('input', e => { const k = e.target.dataset?.wz; if (!k || !wz) return; wz[k] = e.target.value; const el = $('#wzDyn'); if (el) el.innerHTML = wzDyn(); });
@@ -1092,6 +1119,7 @@ document.addEventListener('change', e => {
 });
 setInterval(() => { if (!LOCAL && !location.hash.startsWith('#admin') && $('#sheet').hidden) schedule(); }, 30000);
 if (LOCAL) document.title = 'Penalty tournament';
+try { if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js'); } catch (e) {}
 render();
 initFB().then(render);
 window.__pt = { get S() { return S; }, A, result, standings, estimates, parseTeams, parseTime, seedOrder, render, qualifiers, groupTables, pairings, eachFor, spread, makeMatches, rank, tableRows, randomPairs, nextKicker };
